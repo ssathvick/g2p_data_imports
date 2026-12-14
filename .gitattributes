@@ -1,0 +1,3 @@
+* text=auto eol=lf
+*.xlsx binary
+*.patch text eol=lf whitespace=-blank-at-eol

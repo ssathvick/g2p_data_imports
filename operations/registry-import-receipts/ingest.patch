@@ -1,0 +1,50 @@
+--- a/ingest.py
++++ b/ingest.py
+@@ -9,7 +9,7 @@
+ from openg2p_fastapi_common.context import dbengine
+ 
+ from sqlalchemy.orm import Session
+-from sqlalchemy import select, func
++from sqlalchemy import select, func, text
+ from ..errors import G2PRegistryErrorCodes, G2PRegistryException
+ from ..helpers import PartnerManagementClient, PatternMatcher
+ from ..helpers.partner_management import RegisteredPartner
+@@ -33,11 +33,30 @@
+         *,
+         register_id: Optional[str] = None,
+         intake_form_id: Optional[str] = None,
++        import_row: Optional[Tuple[str, int]] = None,
+     ) -> Tuple[str, Optional[str]]:
+         _logger.info("Starting data ingestion with received request")
+         session_maker = get_async_session_maker()
+ 
++        correlation_id = uuid.uuid4().hex
+         async with session_maker() as session:
++            if import_row is not None:
++                document_id, record_number = import_row
++                identity = {"document": document_id, "record": record_number}
++                # This reservation commits with the raw payload. The unique key
++                # serializes competing retries and rolls back if ingestion fails.
++                result = await session.execute(text("""
++                    INSERT INTO public.import_file_row_saves (document_id, record_number, correlation_id)
++                    VALUES (:document, :record, :correlation)
++                    ON CONFLICT (document_id, record_number) DO NOTHING
++                    RETURNING correlation_id
++                """), {**identity, "correlation": correlation_id})
++                if result.scalar_one_or_none() is None:
++                    existing = await session.execute(text("""
++                        SELECT correlation_id FROM public.import_file_row_saves
++                        WHERE document_id = :document AND record_number = :record
++                    """), identity)
++                    return existing.scalar_one(), None
+             data_model: DataModel = await self._get_data_model(ingest_data, data_model_mnemonic, session)
+ 
+             incoming_partner, signature, signature_payload, incoming_model_key_path = await self._match_model_signature_pattern(
+@@ -54,7 +73,6 @@
+             else:
+                 ingest_data_payloads = [ingest_data]
+ 
+-            correlation_id = uuid.uuid4().hex
+             for ingest_data_payload in ingest_data_payloads:
+                 ingest_id = str(uuid.uuid4())
+                 incoming_raw_data = IncomingRawData(

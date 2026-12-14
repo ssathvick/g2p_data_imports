@@ -1,0 +1,98 @@
+--- a/worker.py
++++ b/worker.py
+@@ -9,7 +9,7 @@
+ import openpyxl
+ import xmltodict
+ 
+-from sqlalchemy import select
++from sqlalchemy import select, text
+ from sqlalchemy.orm import sessionmaker
+ 
+ from openg2p_registry_core.helpers.document import get_document_handler
+@@ -76,6 +76,18 @@
+                     f"Catalog document not found for document_id: {queue_item.document_id}"
+                 )
+ 
++            # A previously attempted legacy job has no durable save evidence
++            # for an unlogged row. Leave that row for native reconciliation.
++            session.execute(text("""
++                UPDATE public.import_file_process_queue SET row_save_tracking = true
++                WHERE import_file_id = :id AND NOT row_save_tracking
++                  AND COALESCE(intake_form_ingestion_attempts, 0) <= 1
++            """), {"id": import_file_id})
++            tracking = session.execute(text("""
++                SELECT row_save_tracking FROM public.import_file_process_queue WHERE import_file_id = :id
++            """), {"id": import_file_id}).scalar_one()
++            session.commit()
++
+             handler = get_document_handler()
+             file_content: bytes = handler.download(
+                 catalog_doc.document_store_id,
+@@ -99,23 +111,15 @@
+ 
+             for record_number, record_data in enumerate(all_records, start=1):
+ 
+-                # Idempotency check
+-                existing_log: ImportFileProcessLog | None = (
+-                    session.execute(
+-                        select(ImportFileProcessLog).where(
+-                            ImportFileProcessLog.document_id == queue_item.document_id,
+-                            ImportFileProcessLog.record_number == record_number,
+-                        )
+-                    )
+-                    .scalar_one_or_none()
+-                )
+-                if existing_log:
+-                    _logger.debug(
+-                        "Skipping already-ingested record_number=%s import_file_id=%s",
+-                        record_number,
+-                        import_file_id,
+-                    )
++                row_log = select(ImportFileProcessLog).where(
++                    ImportFileProcessLog.document_id == queue_item.document_id,
++                    ImportFileProcessLog.record_number == record_number,
++                )
++                if session.execute(row_log).scalars().first():
++                    total_records_ingested += 1
+                     continue
++                if not tracking:
++                    raise RuntimeError("Registry import requires reconciliation of a legacy unlogged row")
+ 
+                 # Build ingest payload
+                 ingest_data = {
+@@ -134,6 +138,7 @@
+                         ingest_data,
+                         register_id=queue_item.register_id,
+                         intake_form_id=queue_item.intake_form_id,
++                        import_row=(queue_item.document_id, record_number),
+                     )
+                 )
+                 _logger.debug(
+@@ -143,15 +148,19 @@
+                     correlation_id,
+                 )
+ 
+-                # Write per-record log
+-                session.add(
+-                    ImportFileProcessLog(
+-                        import_file_id=import_file_id,
+-                        document_id=queue_item.document_id,
+-                        record_number=record_number,
+-                        ingestion_timestamp=datetime.now(),
++                # Keep one official receipt even if two workers handle the
++                # same document. The saved raw payload is already committed.
++                session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:document), :record)"),
++                                {"document": queue_item.document_id, "record": record_number})
++                if not session.execute(row_log).scalars().first():
++                    session.add(
++                        ImportFileProcessLog(
++                            import_file_id=import_file_id,
++                            document_id=queue_item.document_id,
++                            record_number=record_number,
++                            ingestion_timestamp=datetime.now(),
++                        )
+                     )
+-                )
+                 session.commit()
+                 total_records_ingested += 1
+ 

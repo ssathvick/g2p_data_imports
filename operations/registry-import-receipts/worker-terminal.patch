@@ -1,0 +1,42 @@
+--- a/worker-terminal.py
++++ b/worker-terminal.py
+@@ -189,15 +189,31 @@
+             )
+             session.rollback()
+ 
+-            if queue_item:
+-                queue_item.intake_form_ingestion_timestamp = datetime.now()
+-                queue_item.intake_form_ingestion_error = str(e)
+-                if (queue_item.intake_form_ingestion_attempts or 0) >= _config.worker_max_attempts:
+-                    queue_item.intake_form_ingestion_status = ProcessStatusEnum.FAILED.value
+-                else:
+-                    queue_item.intake_form_ingestion_status = ProcessStatusEnum.PENDING.value
+-                session.add(queue_item)
++            if queue_item is not None:
++                # Another retry may have finished after this worker read the
++                # queue row. Check the current status in the write itself.
++                update = session.execute(text("""
++                    UPDATE public.import_file_process_queue
++                    SET intake_form_ingestion_timestamp = :timestamp,
++                        intake_form_ingestion_error = :error,
++                        intake_form_ingestion_status = CASE
++                            WHEN COALESCE(intake_form_ingestion_attempts, 0) >= :max_attempts THEN :failed
++                            ELSE :pending
++                        END
++                    WHERE import_file_id = :id
++                      AND intake_form_ingestion_status IS DISTINCT FROM :processed
++                """), {
++                    "timestamp": datetime.now(),
++                    "error": str(e),
++                    "max_attempts": _config.worker_max_attempts,
++                    "failed": ProcessStatusEnum.FAILED.value,
++                    "pending": ProcessStatusEnum.PENDING.value,
++                    "processed": ProcessStatusEnum.PROCESSED.value,
++                    "id": import_file_id,
++                })
+                 session.commit()
++                if update.rowcount == 0:
++                    _logger.info("Failure did not change the completed import job %s", import_file_id)
+ 
+             raise
+ 

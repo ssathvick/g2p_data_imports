@@ -1,0 +1,13 @@
+node_modules/
+.next/
+.env*
+*.sqlite*
+*.db*
+*.log
+credentials*
+*.pem
+*.key
+*.mp4
+*.mp3
+*.docx
+__pycache__/

@@ -1,0 +1,33 @@
+--- a/worker-success.py
++++ b/worker-success.py
+@@ -165,12 +165,24 @@
+                 total_records_ingested += 1
+ 
+             # Mark queue item as processed
+-            queue_item.number_of_records_present = total_records_in_file
+-            queue_item.number_of_records_ingested = total_records_ingested
+-            queue_item.intake_form_ingestion_status = ProcessStatusEnum.PROCESSED.value
+-            queue_item.intake_form_ingestion_timestamp = datetime.now()
+-            queue_item.intake_form_ingestion_error = None
+-            session.add(queue_item)
++            # A failed peer may have recorded an error since this worker
++            # loaded the job. Clear the current error explicitly on success.
++            session.execute(text("""
++                UPDATE public.import_file_process_queue
++                SET number_of_records_present = :found,
++                    number_of_records_ingested = :ingested,
++                    intake_form_ingestion_status = :processed,
++                    intake_form_ingestion_timestamp = :timestamp,
++                    intake_form_ingestion_error = NULL
++                WHERE import_file_id = :id
++                  AND intake_form_ingestion_status IS DISTINCT FROM :processed
++            """), {
++                "found": total_records_in_file,
++                "ingested": total_records_ingested,
++                "processed": ProcessStatusEnum.PROCESSED.value,
++                "timestamp": datetime.now(),
++                "id": import_file_id,
++            })
+             session.commit()
+ 
+             _logger.info(

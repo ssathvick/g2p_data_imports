@@ -1,0 +1,10 @@
+--- a/beat.py
++++ b/beat.py
+@@ -35,6 +35,7 @@
+                     == ProcessStatusEnum.PENDING.value
+                 )
+                 .limit(_config.no_of_tasks_to_process)
++                .with_for_update(skip_locked=True)
+             )
+             .scalars()
+             .all()
